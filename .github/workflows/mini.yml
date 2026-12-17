@@ -1,0 +1,63 @@
+# Glicine mini: widget Android 1x1 animato, con sfondo trasparente.
+# Questo file va in .github/workflows/mini.yml; lo zip del progetto va nella pagina principale, con qualsiasi nome.
+# GitHub compila l'app e mette glicine-mini.apk nella sezione Releases. Non tocca l'app Glicine 2x2 e 4x2.
+name: Glicine mini
+on:
+  push:
+    paths: ["**.zip", ".github/workflows/mini.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Prende il progetto
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --quiet --depth 1 "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" repo
+          ZIP=""
+          while IFS= read -r -d '' z; do
+            if unzip -p "$z" AndroidManifest.xml 2>/dev/null | grep 'package="it.glicine.mini"' >/dev/null; then ZIP="$z"; fi
+          done < <(find repo -iname '*.zip' -print0)
+          if [ -z "$ZIP" ]; then
+            echo "::error::Manca lo zip di Glicine mini (o si e' svuotato): caricalo nella pagina principale del repository."
+            exit 1
+          fi
+          mkdir app
+          unzip -q "$ZIP" -d app
+          test -f app/AndroidManifest.xml
+
+      - name: Compila e firma l'APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd app
+          VERSIONI=$(ls "$ANDROID_HOME/build-tools" | grep -E '^[0-9.]+$' | sort -V)
+          VERSIONE=$(echo "$VERSIONI" | grep '^35' | tail -1 || true)
+          STRUMENTI="$ANDROID_HOME/build-tools/${VERSIONE:-$(echo "$VERSIONI" | tail -1)}"
+          ANDROID=$(ls "$ANDROID_HOME"/platforms/android-3[4-9]/android.jar | sort -V | head -1)
+          echo "Uso $STRUMENTI e $ANDROID"
+          mkdir -p gen classi dex
+          "$STRUMENTI/aapt2" compile --dir res -o res.zip
+          "$STRUMENTI/aapt2" link -o base.apk -I "$ANDROID" --manifest AndroidManifest.xml --java gen \
+            --min-sdk-version 26 --target-sdk-version 34 \
+            --version-code "$GITHUB_RUN_NUMBER" --version-name "1.$GITHUB_RUN_NUMBER" res.zip
+          javac --release 11 -encoding UTF-8 -classpath "$ANDROID" -d classi $(find src gen -name '*.java')
+          "$STRUMENTI/d8" --release --min-api 26 --lib "$ANDROID" --output dex $(find classi -name '*.class')
+          (cd dex && zip -q ../base.apk classes.dex)
+          "$STRUMENTI/zipalign" -f 4 base.apk allineato.apk
+          keytool -genkeypair -keystore firma.p12 -storetype PKCS12 -storepass glicine -alias glicine \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Glicine mini"
+          "$STRUMENTI/apksigner" sign --ks firma.p12 --ks-pass pass:glicine --out ../glicine-mini.apk allineato.apk
+          "$STRUMENTI/apksigner" verify ../glicine-mini.apk
+          ls -la ../glicine-mini.apk
+
+      - name: Pubblica l'APK nelle Releases
+        shell: bash
+        run: |
+          gh release create "mini-1.$GITHUB_RUN_NUMBER" glicine-mini.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Glicine mini (1.$GITHUB_RUN_NUMBER)" --notes "Scarica glicine-mini.apk e aprilo sul telefono per installarlo."
